@@ -7,6 +7,8 @@ import java.util.Calendar
 
 object AgentBrain {
 
+    private var lastGeneratedContent: String = ""
+
     private val monthMap = mapOf(
         "jan" to 0, "january" to 0, "feb" to 1, "february" to 1,
         "mar" to 2, "march" to 2, "apr" to 3, "april" to 3,
@@ -37,41 +39,75 @@ object AgentBrain {
         low: String,
         onStatus: (String) -> Unit
     ): String {
-        // 0. Pending multi-contact WhatsApp selection
-        if (PhoneAutomations.pendingContacts.isNotEmpty() && low.matches(Regex("\\d+"))) {
-            val choice = low.toIntOrNull()
-            if (choice != null) {
-                return PhoneAutomations.selectPendingWhatsAppContact(context, choice)
+        // 0. Pending multi-contact selection (number OR natural name phrase)
+        if (PhoneAutomations.pendingContacts.isNotEmpty()) {
+            if (low in listOf("cancel", "no", "stop", "nahi", "mat bhejo")) {
+                PhoneAutomations.clearPending()
+                return "Cancelled message."
+            }
+
+            val numMatch = Regex("^(?:number|no\\.?|option|choice)?\\s*(\\d+)\\s*\\.?$").find(low)
+            if (numMatch != null) {
+                val choice = numMatch.groupValues[1].toIntOrNull()
+                if (choice != null) {
+                    return PhoneAutomations.selectPendingContact(context, choice)
+                }
+            }
+
+            val scored = PhoneAutomations.pendingContacts.mapIndexed { idx, contact ->
+                val cWords = contact.name.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+                val score = cWords.count { word -> low.contains(word) }
+                Triple(idx + 1, score, contact.name.length)
+            }.filter { it.second > 0 }
+                .sortedWith(compareByDescending<Triple<Int, Int, Int>> { it.second }.thenByDescending { it.third })
+
+            if (scored.isNotEmpty()) {
+                return PhoneAutomations.selectPendingContact(context, scored.first().first)
             }
         }
 
-        // 1. WhatsApp Automation (checked BEFORE "open " so "open whtaapp and send hi to aditya" works!)
-        // Handles typos: whatsapp, whtaapp, whstapp, whatapp, wtsapp, wa
-        val mentionsWhatsApp = Regex("\\b(whatsapp|whtaapp|whstapp|whatapp|whatsap|wtsapp|wa|व्हाट्सएप|व्हाट्सऐप)\\b", RegexOption.IGNORE_CASE)
-            .containsMatchIn(text)
-        val hasSendWord = Regex("\\b(send|msg|message|bhejo|bhej|likh|लिखो|भेजो|भेज)\\b", RegexOption.IGNORE_CASE)
-            .containsMatchIn(text)
+        // 1. Multi-Platform Messaging Automation (WhatsApp, Instagram, SMS, Telegram)
+        // Detects DRAFT vs AUTO-SEND!
+        val platform = when {
+            Regex("\\b(whatsapp|whtaapp|whstapp|whatapp|whatsap|wtsapp|wa|व्हाट्सएप|व्हाट्सऐप)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "whatsapp"
+            Regex("\\b(instagram|insta|ig|dm)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "instagram"
+            Regex("\\b(telegram|tg)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "telegram"
+            Regex("\\b(sms|text message)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "sms"
+            else -> null
+        }
 
-        if (mentionsWhatsApp && hasSendWord) {
-            // Pattern A: "send <msg> to <name> on whatsapp"
-            val pA = Regex("(?:send|msg|message)\\s+(.+?)\\s+(?:to|ko)\\s+([a-zA-Z ]+?)\\s+(?:on|in|pe|par)\\s+(?:whatsapp|whtaapp|whstapp|whatapp|whatsap|wtsapp|wa)", RegexOption.IGNORE_CASE).find(text)
-            if (pA != null) {
-                return PhoneAutomations.sendWhatsAppByName(context, pA.groupValues[2].trim(), pA.groupValues[1].trim())
+        val isDraft = Regex("\\b(draft|type|prepare|likh ke rakh|ready rakh)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasSendWord = Regex("\\b(send|sent|msg|message|bhejo|bhej|forward|share|लिखो|भेजो|भेज)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val autoSend = !isDraft
+
+        if (platform != null && (hasSendWord || isDraft)) {
+            // Special case: "send the above lines to aditya kumar new on whatsapp"
+            if (low.contains("above") || low.contains("previous") || low.contains("that poem") || low.contains("this message") || low.contains("upar wali")) {
+                val targetName = extractTargetNameAfterTo(text)
+                val content = lastGeneratedContent.ifBlank {
+                    LocalAiEngine.getMessageFromEnd(context, 1)
+                }
+                return PhoneAutomations.sendMessageByName(context, platform, targetName, content, autoSend)
             }
-            // Pattern B: "open whatsapp ... send <msg> to <name>"
-            val pB = Regex("(?:send|msg|message)\\s+(.+?)\\s+(?:to|ko)\\s+([a-zA-Z ]+)$", RegexOption.IGNORE_CASE).find(text)
-            if (pB != null) {
-                return PhoneAutomations.sendWhatsAppByName(context, pB.groupValues[2].trim(), pB.groupValues[1].trim())
-            }
-            // Pattern C: "whatsapp chat for <name> and send <msg>"
-            val pC = Regex("(?:for|to|with|ko)\\s+([a-zA-Z ]+?)\\s+(?:and\\s+)?(?:send|msg|message|bhejo|bhej)(?:\\s+(?:him|her|them))?\\s+(.+)", RegexOption.IGNORE_CASE).find(text)
-            if (pC != null) {
-                return PhoneAutomations.sendWhatsAppByName(context, pC.groupValues[1].trim(), pC.groupValues[2].trim())
-            }
-            // Pattern D: Hinglish "<name> ko <msg> bhejo whatsapp par"
-            val pD = Regex("([a-zA-Z ]+?)\\s+ko\\s+(.+?)\\s+(?:bhejo|bhej|send)", RegexOption.IGNORE_CASE).find(text)
-            if (pD != null) {
-                return PhoneAutomations.sendWhatsAppByName(context, pD.groupValues[1].trim(), pD.groupValues[2].trim())
+
+            // Try to extract (recipientName, rawPayload)
+            val (targetName, rawPayload) = extractRecipientAndMessage(text)
+            if (targetName.isNotBlank() && rawPayload.isNotBlank()) {
+                // If user asked the AI to WRITE/SEARCH a poem, paragraph, wish, etc. to send:
+                val needsAiGeneration = Regex("\\b(poem|paragraph|essay|story|wish|joke|quote|shayari|letter|search the)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(rawPayload)
+
+                val finalMessage = if (needsAiGeneration) {
+                    onStatus("Generating your message first...")
+                    val aiPrompt = "Write ONLY the message text to send (no intro, no quotes, no explanation): $rawPayload"
+                    val generated = LocalAiEngine.generateReply(context, aiPrompt, onStatus = onStatus)
+                    lastGeneratedContent = generated
+                    generated
+                } else {
+                    rawPayload
+                }
+
+                return PhoneAutomations.sendMessageByName(context, platform, targetName, finalMessage, autoSend)
             }
         }
 
@@ -184,6 +220,34 @@ object AgentBrain {
         return handleNonMath(context, text, low, onStatus)
     }
 
+    private fun extractRecipientAndMessage(text: String): Pair<String, String> {
+        // Pattern 1: "open whatsapp chat for <name> and send/draft (him/her) <msg>"
+        val p1 = Regex("(?:for|to|with|ko)\\s+([a-zA-Z ]+?)\\s+(?:and\\s+)?(?:send|sent|draft|type|msg|message|bhejo|bhej)(?:\\s+(?:him|her|them))?\\s+(.+)", RegexOption.IGNORE_CASE).find(text)
+        if (p1 != null) return p1.groupValues[1].trim() to p1.groupValues[2].trim()
+
+        // Pattern 2: "send/draft <msg> to <name> on/in <platform>"
+        val p2 = Regex("(?:send|sent|draft|type|msg|message)\\s+(.+?)\\s+(?:to|ko)\\s+([a-zA-Z ]+?)\\s+(?:on|in|pe|par)\\s+\\w+", RegexOption.IGNORE_CASE).find(text)
+        if (p2 != null) return p2.groupValues[2].trim() to p2.groupValues[1].trim()
+
+        // Pattern 3: "send/draft <msg> to <name>"
+        val p3 = Regex("(?:send|sent|draft|type|msg|message)\\s+(.+?)\\s+(?:to|ko)\\s+([a-zA-Z ]+)$", RegexOption.IGNORE_CASE).find(text)
+        if (p3 != null) return p3.groupValues[2].trim() to p3.groupValues[1].trim()
+
+        // Pattern 4: Hinglish "<name> ko <msg> bhejo"
+        val p4 = Regex("([a-zA-Z ]+?)\\s+ko\\s+(.+?)\\s+(?:bhejo|bhej|send)", RegexOption.IGNORE_CASE).find(text)
+        if (p4 != null) return p4.groupValues[1].trim() to p4.groupValues[2].trim()
+
+        return "" to ""
+    }
+
+    private fun extractTargetNameAfterTo(text: String): String {
+        val cleaned = text.replace(Regex("\\b(on|in|pe|par|whatsapp|whtaapp|whstapp|whatapp|whatsap|wtsapp|instagram|insta|telegram|sms|one)\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val m = Regex("(?:to|for|ko)\\s+([a-zA-Z ]+)$", RegexOption.IGNORE_CASE).find(cleaned)
+        return m?.groupValues?.get(1)?.trim().orEmpty()
+    }
+
     private fun handleNonMath(
         context: Context,
         text: String,
@@ -222,7 +286,7 @@ object AgentBrain {
             return PhoneActions.shareLatestVideoToYouTube(context)
         }
 
-        // 13. Open any app by name (ONLY if there's no "and" multi-action!)
+        // 13. Open any app by name
         if (low.startsWith("open ") && !low.contains(" and ")) {
             val appName = text.substringAfter("open ", "").trim()
             return PhoneActions.openAppByName(context, appName)
@@ -247,11 +311,15 @@ object AgentBrain {
             val query = text.removePrefix("search ").removePrefix("google ").trim()
             onStatus("Searching the web for: $query ...")
             val webResults = WebResearch.search(query, shortAnswerOnly = false)
-            return LocalAiEngine.generateReply(context, text, webContext = webResults, onStatus = onStatus)
+            val ans = LocalAiEngine.generateReply(context, text, webContext = webResults, onStatus = onStatus)
+            lastGeneratedContent = ans
+            return ans
         }
 
         // 16. Everything else goes to Qwen 2.5 3B
-        return LocalAiEngine.generateReply(context, text, onStatus = onStatus)
+        val ans = LocalAiEngine.generateReply(context, text, onStatus = onStatus)
+        lastGeneratedContent = ans
+        return ans
     }
 
     private fun extractMathExpression(input: String): String? {

@@ -7,12 +7,16 @@ import android.provider.CalendarContract
 import android.provider.ContactsContract
 import java.net.URLEncoder
 import java.util.Calendar
+import kotlin.math.min
 
 object PhoneAutomations {
 
     data class ContactChoice(val name: String, val phone: String)
+
     var pendingContacts: List<ContactChoice> = emptyList()
-    var pendingWhatsAppMessage: String = ""
+    var pendingMessage: String = ""
+    var pendingAutoSend: Boolean = true
+    var pendingPlatform: String = "whatsapp"
 
     // ----- 1. Calendar Event Automation -----
     fun addCalendarEvent(context: Context, title: String, day: Int, monthZeroBased: Int, year: Int): String {
@@ -75,8 +79,21 @@ object PhoneAutomations {
         }
     }
 
-    // ----- 4. Real Visible WhatsApp Chat + Pre-filled Message -----
-    fun sendWhatsAppByName(context: Context, contactName: String, message: String): String {
+    // ----- 4. Universal Message Dispatcher (WhatsApp, SMS, Telegram, Instagram, Share Sheet) -----
+    fun sendMessageByName(
+        context: Context,
+        platform: String,
+        contactName: String,
+        message: String,
+        autoSend: Boolean
+    ): String {
+        val cleanPlatform = platform.lowercase()
+
+        // Non-contact platforms (Instagram / Telegram / generic share)
+        if (cleanPlatform == "instagram" || cleanPlatform == "telegram" || cleanPlatform == "share") {
+            return shareTextToPlatform(context, cleanPlatform, message, autoSend)
+        }
+
         val cleanName = contactName.trim()
         val matches = findContactsByName(context, cleanName)
         if (matches.isEmpty()) {
@@ -84,38 +101,74 @@ object PhoneAutomations {
         }
 
         if (matches.size == 1) {
-            pendingContacts = emptyList()
-            pendingWhatsAppMessage = ""
-            return openWhatsAppChat(context, matches[0].name, matches[0].phone, message)
+            clearPending()
+            return dispatchToContact(context, cleanPlatform, matches[0], message, autoSend)
         }
 
-        // Multiple matches found: ask the user to choose which one
+        // Multiple matches found -> save pending and ask the user
         pendingContacts = matches.take(6)
-        pendingWhatsAppMessage = message
+        pendingMessage = message
+        pendingAutoSend = autoSend
+        pendingPlatform = cleanPlatform
+
+        val modeLabel = if (autoSend) "auto-send" else "draft"
         val sb = StringBuilder("Found ${pendingContacts.size} contacts for \"$cleanName\":\n")
         pendingContacts.forEachIndexed { idx, c ->
             sb.appendLine("${idx + 1}. ${c.name} (${c.phone})")
         }
-        sb.append("Reply with the number (1, 2, etc.) to open WhatsApp and prepare \"$message\".")
+        sb.append("Reply with the number (or name) to $modeLabel: \"$message\"")
         return sb.toString()
     }
 
-    fun selectPendingWhatsAppContact(context: Context, choiceIndexOneBased: Int): String {
+    fun selectPendingContact(context: Context, choiceIndexOneBased: Int): String {
         val idx = choiceIndexOneBased - 1
         if (idx < 0 || idx >= pendingContacts.size) {
             return "Please reply with a number between 1 and ${pendingContacts.size}."
         }
         val target = pendingContacts[idx]
-        val msg = pendingWhatsAppMessage
-        pendingContacts = emptyList()
-        pendingWhatsAppMessage = ""
-        return openWhatsAppChat(context, target.name, target.phone, msg)
+        val msg = pendingMessage
+        val autoSend = pendingAutoSend
+        val platform = pendingPlatform
+        clearPending()
+        return dispatchToContact(context, platform, target, msg, autoSend)
     }
 
-    private fun openWhatsAppChat(context: Context, name: String, rawPhone: String, message: String): String {
+    fun clearPending() {
+        pendingContacts = emptyList()
+        pendingMessage = ""
+        pendingAutoSend = true
+        pendingPlatform = "whatsapp"
+    }
+
+    private fun dispatchToContact(
+        context: Context,
+        platform: String,
+        contact: ContactChoice,
+        message: String,
+        autoSend: Boolean
+    ): String {
+        return when (platform) {
+            "sms" -> openSms(context, contact, message, autoSend)
+            else -> openWhatsAppChat(context, contact, message, autoSend)
+        }
+    }
+
+    private fun openWhatsAppChat(
+        context: Context,
+        contact: ContactChoice,
+        message: String,
+        autoSend: Boolean
+    ): String {
         return try {
-            var digits = rawPhone.replace(Regex("[^0-9]"), "")
+            var digits = contact.phone.replace(Regex("[^0-9]"), "")
             if (digits.length == 10) digits = "91$digits"
+
+            if (autoSend) {
+                if (PhoneAgentAccessibilityService.instance != null) {
+                    PhoneAgentAccessibilityService.armAutoSend("com.whatsapp")
+                }
+            }
+
             val encodedMsg = URLEncoder.encode(message, "UTF-8")
             val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=$encodedMsg")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -123,24 +176,95 @@ object PhoneAutomations {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            "Opened WhatsApp chat for $name with \"$message\" typed in. Tap Send to confirm!"
+
+            if (autoSend && PhoneAgentAccessibilityService.instance != null) {
+                "Opening WhatsApp for ${contact.name} and auto-sending:\n\"$message\""
+            } else if (autoSend) {
+                "Opened WhatsApp for ${contact.name} with message typed in. Enable 'Access' for auto-send!"
+            } else {
+                "Opened WhatsApp DRAFT for ${contact.name}. Tap Send when you're ready!"
+            }
         } catch (e: Exception) {
             "WhatsApp open error: ${e.message}"
         }
     }
 
-    private fun findContactsByName(context: Context, query: String): List<ContactChoice> {
-        val results = mutableListOf<ContactChoice>()
-        val seen = mutableSetOf<String>()
+    private fun openSms(
+        context: Context,
+        contact: ContactChoice,
+        message: String,
+        autoSend: Boolean
+    ): String {
         return try {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${contact.phone}")).apply {
+                putExtra("sms_body", message)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            if (autoSend) {
+                "Opened SMS to ${contact.name} with your message ready."
+            } else {
+                "Opened SMS DRAFT for ${contact.name}."
+            }
+        } catch (e: Exception) {
+            "SMS error: ${e.message}"
+        }
+    }
+
+    private fun shareTextToPlatform(
+        context: Context,
+        platform: String,
+        message: String,
+        autoSend: Boolean
+    ): String {
+        return try {
+            val pkg = when (platform) {
+                "instagram" -> "com.instagram.android"
+                "telegram" -> "org.telegram.messenger"
+                else -> null
+            }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, message)
+                if (pkg != null) setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (autoSend && pkg != null && PhoneAgentAccessibilityService.instance != null) {
+                PhoneAgentAccessibilityService.armAutoSend(pkg)
+            }
+            val targetIntent = if (pkg != null) intent else Intent.createChooser(intent, "Send via...").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(targetIntent)
+            val label = platform.replaceFirstChar { it.uppercaseChar() }
+            if (autoSend) "Opened $label with message ready!" else "Opened $label DRAFT with message ready!"
+        } catch (e: Exception) {
+            // Fallback to generic share sheet if specific app isn't installed
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, message)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(fallback, "Send via...").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            "Opened share menu with your message ready."
+        }
+    }
+
+    // Fuzzy contact search (fixes typos like "adiya" / "adityaa" -> "Aditya")
+    private fun findContactsByName(context: Context, query: String): List<ContactChoice> {
+        val all = mutableListOf<ContactChoice>()
+        val seen = mutableSetOf<String>()
+        try {
             val cursor = context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 arrayOf(
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                     ContactsContract.CommonDataKinds.Phone.NUMBER
                 ),
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
-                arrayOf("%$query%"),
+                null,
+                null,
                 "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
             )
             cursor?.use {
@@ -149,13 +273,45 @@ object PhoneAutomations {
                     val num = it.getString(1)?.trim().orEmpty()
                     val key = "$name|${num.replace(Regex("[^0-9]"), "")}"
                     if (name.isNotEmpty() && num.isNotEmpty() && seen.add(key)) {
-                        results.add(ContactChoice(name, num))
+                        all.add(ContactChoice(name, num))
                     }
                 }
             }
-            results
         } catch (_: Exception) {
-            emptyList()
+            return emptyList()
         }
+
+        val qLow = query.lowercase().trim()
+        val qWords = qLow.split(Regex("\\s+")).filter { it.length >= 2 }
+
+        // 1. Direct substring match
+        val exact = all.filter { it.name.lowercase().contains(qLow) }
+        if (exact.isNotEmpty()) return exact
+
+        // 2. Multi-word match (e.g. "adiya kumar new" matches "Aditya Kumar New")
+        val scored = all.map { c ->
+            val cLow = c.name.lowercase()
+            val cWords = cLow.split(Regex("\\s+")).filter { it.length >= 2 }
+            val wordHits = qWords.count { qw ->
+                cWords.any { cw -> cw == qw || editDistance(qw, cw) <= 2 }
+            }
+            c to wordHits
+        }.filter { it.second > 0 }
+            .sortedByDescending { it.second }
+
+        return scored.map { it.first }
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        val dp = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) dp[i][0] = i
+        for (j in 0..b.length) dp[0][j] = j
+        for (i in 1..a.length) {
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[i][j] = min(min(dp[i - 1][j] + 1, dp[i][j - 1] + 1), dp[i - 1][j - 1] + cost)
+            }
+        }
+        return dp[a.length][b.length]
     }
 }
