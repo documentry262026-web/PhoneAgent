@@ -47,7 +47,8 @@ object DeviceTelemetry {
             val bm = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = bm?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val tempC = (bm?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0
-            val voltage = bm?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+            val rawVoltage = bm?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+            val voltage = if (rawVoltage in 1..100) rawVoltage * 1000 else rawVoltage
             val status = bm?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
             val charging = if (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL) "Charging" else "Not charging"
             sb.appendLine(String.format(Locale.US, "Battery: %d%% (%s) | %.1f°C | %dmV", level, charging, tempC, voltage))

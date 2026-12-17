@@ -72,17 +72,17 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, 12)
         }
 
-        // Quick action row
+        // Quick action row (shortened labels so they never wrap)
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
         val btnAcc = Button(this).apply {
-            text = "Accessibility"
+            text = "Access"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
 
         val btnModel = Button(this).apply {
-            text = "Pick Model"
+            text = "Model"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { pickModelLauncher.launch(arrayOf("*/*")) }
         }
