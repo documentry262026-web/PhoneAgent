@@ -6,34 +6,42 @@ import java.math.RoundingMode
 
 object AgentBrain {
 
-    fun processCommand(context: Context, userText: String): String {
+    fun processCommand(
+        context: Context,
+        userText: String,
+        onStatus: (String) -> Unit = {}
+    ): String {
         val text = userText.trim()
         val low = text.lowercase()
 
-        // 1. Casual greetings & small talk
+        // 1. Casual greetings & small talk (instant reply without waking LLM)
         if (low in listOf("hi", "hello", "hey", "hry", "hru", "how are you", "yo", "sup")) {
             return when (low) {
-                "hry", "hru", "how are you" -> "I'm running great! Ready to control your phone, solve math, check stats, or search the web."
+                "hry", "hru", "how are you" -> "I'm running great! Ready to control your phone, solve math, check stats, search the web, or chat offline with Qwen."
                 else -> "Hey! What should we do on your phone?"
             }
         }
 
-        // 2. Universal Math Solver (supports words + huge numbers + brackets + multi-step)
+        // 2. Universal Math Solver (exact BigDecimal math)
         val mathExpr = extractMathExpression(low)
         if (mathExpr != null) {
             return try {
                 val ans = evaluateExpression(mathExpr)
                 "Answer: ${ans.stripTrailingZeros().toPlainString()}"
             } catch (_: Exception) {
-                // Fall through if it wasn't valid math
-                handleNonMath(context, text, low)
+                handleNonMath(context, text, low, onStatus)
             }
         }
 
-        return handleNonMath(context, text, low)
+        return handleNonMath(context, text, low, onStatus)
     }
 
-    private fun handleNonMath(context: Context, text: String, low: String): String {
+    private fun handleNonMath(
+        context: Context,
+        text: String,
+        low: String,
+        onStatus: (String) -> Unit
+    ): String {
         // 3. Real-time City Weather (exact degrees °C via Open-Meteo)
         if (low.contains("temperature in") || low.contains("temp in") ||
             low.contains("weather") || low.contains("mausam")) {
@@ -78,26 +86,15 @@ object AgentBrain {
                 ?: "Accessibility Service not enabled yet! Tap 'Access' first."
         }
 
-        // 9. Creative writing / freeform prompts (like "write a paragraph about bird")
-        if (low.startsWith("write ") || low.startsWith("explain ") || low.startsWith("tell me a ")) {
-            val savedModel = context.getSharedPreferences("phoneagent", Context.MODE_PRIVATE)
-                .getString("model_uri", null)
-            return if (savedModel != null) {
-                "Your Qwen 2.5 3B model is saved, and we are wiring the native llama.cpp C++ engine next so prompts like \"$text\" are generated directly on your phone!"
-            } else {
-                "Tap 'Model' first to select your downloaded qwen2.5-3b-instruct-q4_k_m.gguf file so I can write offline responses!"
-            }
-        }
-
-        // 10. Short highlighted Web Search for factual questions
-        if (low.startsWith("search ") || low.startsWith("who is") || low.startsWith("what is") ||
-            low.startsWith("when is") || low.startsWith("where is") ||
-            low.contains("news") || low.contains("score") || low.contains("price")) {
-            val query = text.removePrefix("search ").trim()
+        // 9. Explicit Web Search
+        if (low.startsWith("search ") || low.startsWith("google ") ||
+            low.contains("latest news") || low.contains("live score") || low.contains("price of")) {
+            val query = text.removePrefix("search ").removePrefix("google ").trim()
             return WebResearch.search(query, shortAnswerOnly = true)
         }
 
-        return "Got it: \"$text\"\n\nI can help with:\n• Apps: \"open yt\" / \"open instagram\"\n• Math: \"okay what is 377+277\" or \"25*14+10\"\n• Weather: \"temperature in Lucknow\"\n• Phone stats: \"check ram / battery / temp\"\n• Timers: \"set a 5 minute timer\"\n• Web: \"search latest news\""
+        // 10. Everything else goes straight to your REAL offline Qwen 2.5 3B AI!
+        return LocalAiEngine.generateReply(context, text, onStatus)
     }
 
     private fun extractMathExpression(input: String): String? {
@@ -117,10 +114,8 @@ object AgentBrain {
             .replace("÷", "/")
             .replace("x", "*")
 
-        // Remove filler words before/after numbers
         s = s.replace(Regex("[a-zA-Z?,]"), " ").trim().replace(Regex("\\s+"), "")
 
-        // Must contain at least one digit and one operator
         if (s.matches(Regex("[0-9.+\\-*/()]+")) && s.any { it.isDigit() } && s.any { it in "+-*/" }) {
             return s
         }

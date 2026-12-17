@@ -46,7 +46,7 @@ class MainActivity : AppCompatActivity() {
             }
             getSharedPreferences("phoneagent", MODE_PRIVATE)
                 .edit().putString("model_uri", uri.toString()).apply()
-            appendChat("System", "Model saved!\n$uri")
+            appendChat("System", "Model saved!\n$uri\nNow send any prompt like \"write a paragraph about bird\"!")
         } else {
             appendChat("System", "No model file selected.")
         }
@@ -55,7 +55,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Restore saved model URI if already picked
         val saved = getSharedPreferences("phoneagent", MODE_PRIVATE).getString("model_uri", null)
         if (saved != null) selectedModelUri = Uri.parse(saved)
 
@@ -72,7 +71,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, 12)
         }
 
-        // Quick action row (shortened labels so they never wrap)
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
         val btnAcc = Button(this).apply {
@@ -97,9 +95,8 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnModel)
         btnRow.addView(btnPerms)
 
-        // Chat log
         chatLog = TextView(this).apply {
-            text = "Ready! Try typing:\n• open Instagram\n• check ram and temp\n• weather in Lucknow\n• set a 2 minute timer\n• upload last video to youtube\n"
+            text = "Ready! Try typing:\n• write a paragraph about bird\n• open yt\n• okay what is 377+277\n• temperature in Lucknow\n• check ram and temp\n• set a 2 minute timer\n"
             setTextColor(Color.parseColor("#C9D1D9"))
             textSize = 14f
             setPadding(16, 24, 16, 24)
@@ -109,7 +106,6 @@ class MainActivity : AppCompatActivity() {
             addView(chatLog)
         }
 
-        // Chat input bar
         val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         chatInput = EditText(this).apply {
             hint = "Ask PhoneAgent anything..."
@@ -125,7 +121,13 @@ class MainActivity : AppCompatActivity() {
                     chatInput.setText("")
                     appendChat("You", msg)
                     thread {
-                        val reply = AgentBrain.processCommand(this@MainActivity, msg)
+                        val reply = AgentBrain.processCommand(
+                            context = this@MainActivity,
+                            userText = msg,
+                            onStatus = { status ->
+                                runOnUiThread { appendChat("System", status) }
+                            }
+                        )
                         runOnUiThread { appendChat("Agent", reply) }
                     }
                 }
@@ -140,7 +142,6 @@ class MainActivity : AppCompatActivity() {
         root.addView(inputRow)
         setContentView(root)
 
-        // Auto-ask permissions on first launch
         askAllRuntimePermissions()
     }
 
