@@ -9,24 +9,51 @@ import java.net.URLEncoder
 object WebResearch {
     private val client = OkHttpClient()
 
-    fun getWeather(rawCity: String): String {
+    private val weatherNoiseRegex = Regex(
+        "\\b(what|is|the|current|today|todays|today's|temperature|temp|weather|mausam|mosam|" +
+                "in|at|of|for|please|bro|bhai|kya|kyaa|sahi|se|likho|likhoo|batao|btaao|btaaoo|" +
+                "hindi|english|hinglish|me|mein|ka|ki|ke|aaj|kaunsa|kitna|hai|bata|tell|me|" +
+                "give|show|check|now)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun getWeather(rawQuery: String): String {
         return try {
-            val city = rawCity
-                .replace(Regex("(?i)(what is|the|current|today|today's|temperature|temp|weather|mausam|in|at|of|please|\\?)"), " ")
+            val cleaned = rawQuery
+                .replace("?", " ")
+                .replace(weatherNoiseRegex, " ")
                 .trim()
                 .replace(Regex("\\s+"), " ")
                 .ifBlank { "Lucknow" }
 
-            val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(city, "UTF-8")}&count=1"
-            val geoBody = client.newCall(Request.Builder().url(geoUrl).build()).execute().use { it.body?.string().orEmpty() }
-            val geoJson = JSONObject(geoBody)
-            val results = geoJson.optJSONArray("results")
-            if (results == null || results.length() == 0) {
-                return "Could not find weather location for \"$city\"."
+            // Try cleaned text first, then fall back to the last word if multiple words remain
+            val candidates = mutableListOf(cleaned)
+            val words = cleaned.split(" ").filter { it.length >= 3 }
+            if (words.size > 1) {
+                candidates.add(words.last())
+                candidates.add(words.first())
             }
 
-            val place = results.getJSONObject(0)
-            val name = place.optString("name", city)
+            var place: JSONObject? = null
+            var usedCity = cleaned
+
+            for (candidate in candidates) {
+                val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(candidate, "UTF-8")}&count=1"
+                val geoBody = client.newCall(Request.Builder().url(geoUrl).build()).execute().use { it.body?.string().orEmpty() }
+                val geoJson = JSONObject(geoBody)
+                val results = geoJson.optJSONArray("results")
+                if (results != null && results.length() > 0) {
+                    place = results.getJSONObject(0)
+                    usedCity = candidate
+                    break
+                }
+            }
+
+            if (place == null) {
+                return "Could not find weather location for \"$cleaned\". Try typing just the city name, e.g. \"weather in Lucknow\"."
+            }
+
+            val name = place.optString("name", usedCity)
             val region = place.optString("admin1", "")
             val lat = place.getDouble("latitude")
             val lon = place.getDouble("longitude")
