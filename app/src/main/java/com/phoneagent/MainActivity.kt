@@ -30,7 +30,7 @@ class MainActivity : AppCompatActivity() {
     ) { results ->
         val denied = results.filterValues { !it }.keys
         if (denied.isEmpty()) {
-            appendChat("System", "All media/storage permissions granted!")
+            appendChat("System", "All permissions (media, storage & contacts) granted!")
         } else {
             appendChat("System", "Some permissions denied: ${denied.joinToString()}")
         }
@@ -46,7 +46,7 @@ class MainActivity : AppCompatActivity() {
             }
             getSharedPreferences("phoneagent", MODE_PRIVATE)
                 .edit().putString("model_uri", uri.toString()).apply()
-            appendChat("System", "Model saved!\n$uri\nNow send any prompt like \"write a paragraph about bird\"!")
+            appendChat("System", "Model saved!\n$uri\nNow send any prompt or automation!")
         } else {
             appendChat("System", "No model file selected.")
         }
@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnPerms)
 
         chatLog = TextView(this).apply {
-            text = "Ready! Try typing:\n• write a paragraph about bird\n• open yt\n• okay what is 377+277\n• temperature in Lucknow\n• check ram and temp\n• set a 2 minute timer\n"
+            text = "Ready! Try typing:\n• open whatsapp chat for aditya and send him hello\n• set 25 dec as christmas party\n• send an email to example@gmail.com for not getting parcel\n• save note buy milk tomorrow\n• kya kal chutti hai lucknow me\n"
             setTextColor(Color.parseColor("#C9D1D9"))
             textSize = 14f
             setPadding(16, 24, 16, 24)
@@ -146,7 +146,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun askAllRuntimePermissions() {
-        val perms = mutableListOf<String>()
+        val perms = mutableListOf(Manifest.permission.READ_CONTACTS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.READ_MEDIA_VIDEO)
             perms.add(Manifest.permission.READ_MEDIA_IMAGES)

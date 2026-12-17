@@ -66,7 +66,6 @@ object LocalAiEngine {
         if (text.isBlank()) return
         val history = loadHistory(context)
         history.add(ChatMessage(role, text.trim()))
-        // Keep up to 200 messages safely on device
         val trimmed = if (history.size > 200) history.takeLast(200) else history
         saveHistory(context, trimmed)
     }
@@ -116,19 +115,18 @@ object LocalAiEngine {
     private fun detectLanguageInstruction(context: Context, latestUserText: String): String {
         val lock = getLanguageLock(context)
         if (lock == "english") {
-            return "Always reply in simple, clear Indian English, even if the user writes in Hinglish or Hindi."
+            return "Always reply in simple, clear Indian English with correct spelling and proper punctuation, even if the user writes in Hinglish or Hindi."
         }
         if (lock == "hindi") {
-            return "Always reply in simple, natural Hindi (Devanagari script)."
+            return "Always reply in simple, natural Hindi (Devanagari script) with correct spelling and punctuation."
         }
         if (lock == "hinglish") {
-            return "Always reply in simple, natural Hinglish (Hindi written in English letters)."
+            return "Always reply in simple, natural Hinglish (Hindi written in English letters) with clean spelling and punctuation."
         }
 
-        // Auto mode: detect Devanagari Hindi or common Hinglish words
         val hasDevanagari = latestUserText.any { it in '\u0900'..'\u097F' }
         if (hasDevanagari) {
-            return "The user is writing in Hindi. Reply in simple, accurate Hindi (Devanagari script)."
+            return "The user is writing in Hindi. Reply in simple, accurate Hindi (Devanagari script) with correct spelling and punctuation."
         }
 
         val low = latestUserText.lowercase()
@@ -136,13 +134,13 @@ object LocalAiEngine {
             "kya", "kaise", "kaisa", "hai", "hain", "nahi", "nhi", "bhai", "yaar",
             "batao", "btao", "karo", "mera", "tera", "tum", "hum", "aaj", "kal",
             "mausam", "kitna", "kyu", "kyun", "matlab", "accha", "theek", "sahi",
-            "baat", "likho", "mujhe", "hindi me", "mein"
+            "baat", "likho", "mujhe", "chutti", "chut", "hindi me", "mein"
         )
         val isHinglish = hinglishWords.any { Regex("\\b$it\\b").containsMatchIn(low) }
         return if (isHinglish) {
-            "The user is writing in Hinglish. Reply in simple, clear Hinglish (Hindi written in English letters)."
+            "The user is writing in Hinglish. Reply in simple, clear Hinglish (Hindi written in English letters) with clean spelling and punctuation."
         } else {
-            "Reply in simple, clear Indian English with correct grammar and short, direct sentences."
+            "Reply in simple, clear Indian English with correct spelling, grammar, and proper punctuation marks."
         }
     }
 
@@ -181,44 +179,9 @@ object LocalAiEngine {
         return ok
     }
 
-    // ----- Generate Reply with Recent Chat History -----
+    // ----- Core Raw Prediction Helper -----
 
-    fun generateReply(
-        context: Context,
-        prompt: String,
-        onStatus: (String) -> Unit = {}
-    ): String {
-        val savedUri = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString("model_uri", null)
-            ?: return "No AI model selected yet. Tap 'Model' at the top and choose your downloaded .gguf file."
-
-        runCatching { Uri.parse(savedUri) }.getOrNull()
-            ?: return "Saved model URI is invalid. Please tap 'Model' and re-select your .gguf file."
-
-        if (!ensureLoaded(context, savedUri, onStatus)) {
-            return "Failed to load the local AI model."
-        }
-
-        val h = helper ?: return "AI engine not initialized."
-        val langRule = detectLanguageInstruction(context, prompt)
-        val recentTurns = loadHistory(context).takeLast(6)
-
-        val formattedPrompt = buildString {
-            append("<|im_start|>system\n")
-            append("You are PhoneAgent AI, a helpful offline Android assistant. ")
-            append(langRule)
-            append(" Avoid mistakes, keep answers crisp (2–6 sentences unless asked for more), and remember the recent conversation.<|im_end|>\n")
-
-            recentTurns.forEach { msg ->
-                append("<|im_start|>${msg.role}\n${msg.text}<|im_end|>\n")
-            }
-
-            append("<|im_start|>user\n")
-            append(prompt)
-            append("<|im_end|>\n")
-            append("<|im_start|>assistant\n")
-        }
-
+    private fun runInference(h: LlamaHelper, formattedPrompt: String): Pair<String, String?> {
         val output = StringBuilder()
         val doneLatch = CountDownLatch(1)
         var errorMsg: String? = null
@@ -246,16 +209,100 @@ object LocalAiEngine {
             collectorJob.cancel()
         }
 
-        if (errorMsg != null && output.isEmpty()) {
-            return "AI generation error: $errorMsg"
-        }
+        return output.toString() to errorMsg
+    }
 
-        val result = output.toString()
+    // ----- Grammar & Punctuation Post-Processor -----
+
+    private fun cleanOutput(raw: String): String {
+        var s = raw
             .replace("<|im_end|>", "")
             .replace("<|endoftext|>", "")
             .replace("<|im_start|>assistant", "")
+            .replace(Regex("\\[SEARCH:.*?\\]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .replace(Regex("\\s+([,.!?;:])"), "$1")
             .trim()
 
-        return result.ifEmpty { "I didn't get a proper reply. Please ask again." }
+        if (s.isEmpty()) return "I didn't get a proper reply. Please ask again."
+
+        // Capitalize first English letter
+        if (s[0] in 'a'..'z') {
+            s = s[0].uppercaseChar() + s.substring(1)
+        }
+        // Ensure reply ends with clean punctuation
+        val last = s.last()
+        if (last !in listOf('.', '!', '?', '।', '"', '\'', ')')) {
+            s += "."
+        }
+        return s
+    }
+
+    // ----- Public Generate Reply (with Automatic AI Browser Search Loop!) -----
+
+    fun generateReply(
+        context: Context,
+        prompt: String,
+        webContext: String? = null,
+        onStatus: (String) -> Unit = {}
+    ): String {
+        val savedUri = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("model_uri", null)
+            ?: return "No AI model selected yet. Tap 'Model' at the top and choose your downloaded .gguf file."
+
+        runCatching { Uri.parse(savedUri) }.getOrNull()
+            ?: return "Saved model URI is invalid. Please tap 'Model' and re-select your .gguf file."
+
+        if (!ensureLoaded(context, savedUri, onStatus)) {
+            return "Failed to load the local AI model."
+        }
+
+        val h = helper ?: return "AI engine not initialized."
+        val langRule = detectLanguageInstruction(context, prompt)
+        val recentTurns = loadHistory(context).takeLast(6)
+
+        val formattedPrompt = buildString {
+            append("<|im_start|>system\n")
+            append("You are PhoneAgent AI, a smart and accurate offline Android assistant. ")
+            append(langRule)
+            append(" Always use clean grammar, correct spelling, and proper punctuation marks (commas, full stops, question marks). ")
+            append("Keep answers short and clear (2–5 sentences unless asked for more). ")
+            if (webContext.isNullOrBlank()) {
+                append("If you need live internet information (news, holidays, today/tomorrow events, current prices, schedules, or local updates), reply ONLY with: [SEARCH: short english search query]")
+            } else {
+                append("Use the LIVE WEB SEARCH RESULTS below to answer the user accurately in their language. Do not invent facts.")
+            }
+            append("<|im_end|>\n")
+
+            recentTurns.forEach { msg ->
+                append("<|im_start|>${msg.role}\n${msg.text}<|im_end|>\n")
+            }
+
+            append("<|im_start|>user\n")
+            append(prompt)
+            if (!webContext.isNullOrBlank()) {
+                append("\n\nLIVE WEB SEARCH RESULTS:\n$webContext")
+            }
+            append("<|im_end|>\n")
+            append("<|im_start|>assistant\n")
+        }
+
+        val (rawReply, err) = runInference(h, formattedPrompt)
+        if (err != null && rawReply.isBlank()) {
+            return "AI generation error: $err"
+        }
+
+        // Did the AI decide to open the browser tool?
+        if (webContext.isNullOrBlank()) {
+            val searchTag = Regex("\\[SEARCH:\\s*(.+?)\\]", RegexOption.IGNORE_CASE).find(rawReply)
+            if (searchTag != null) {
+                val query = searchTag.groupValues[1].trim()
+                onStatus("Searching the web for: $query ...")
+                val results = WebResearch.search(query, shortAnswerOnly = false)
+                return generateReply(context, prompt, webContext = results, onStatus = onStatus)
+            }
+        }
+
+        return cleanOutput(rawReply)
     }
 }

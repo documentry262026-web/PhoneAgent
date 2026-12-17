@@ -3,8 +3,18 @@ package com.phoneagent
 import android.content.Context
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.Calendar
 
 object AgentBrain {
+
+    private val monthMap = mapOf(
+        "jan" to 0, "january" to 0, "feb" to 1, "february" to 1,
+        "mar" to 2, "march" to 2, "apr" to 3, "april" to 3,
+        "may" to 4, "jun" to 5, "june" to 5, "jul" to 6, "july" to 6,
+        "aug" to 7, "august" to 7, "sep" to 8, "sept" to 8, "september" to 8,
+        "oct" to 9, "october" to 9, "nov" to 10, "november" to 10,
+        "dec" to 11, "december" to 11
+    )
 
     fun processCommand(
         context: Context,
@@ -14,10 +24,8 @@ object AgentBrain {
         val text = userText.trim()
         val low = text.lowercase()
 
-        // 0. Always check explicit language lock commands BEFORE recording reply
         val reply = route(context, text, low, onStatus)
 
-        // Save both turns into persistent numbered memory
         LocalAiEngine.recordTurn(context, "user", text)
         LocalAiEngine.recordTurn(context, "assistant", reply)
         return reply
@@ -29,7 +37,64 @@ object AgentBrain {
         low: String,
         onStatus: (String) -> Unit
     ): String {
-        // 1. Language override commands (e.g. "I'm talking in hinglish but talk to me in english")
+        // 0. Pending multi-contact WhatsApp selection (e.g. user replies "1" or "2")
+        if (PhoneAutomations.pendingContacts.isNotEmpty() && low.matches(Regex("\\d+"))) {
+            val choice = low.toIntOrNull()
+            if (choice != null) {
+                return PhoneAutomations.selectPendingWhatsAppContact(context, choice)
+            }
+        }
+
+        // 1. WhatsApp Chat + Message Automation
+        // Matches: "open whatsapp chat for aditya and send him hello"
+        val waRegex = Regex("(?:open\\s+)?whatsapp\\s+(?:chat\\s+)?(?:for|to|with)\\s+([a-zA-Z ]+?)\\s+(?:and\\s+)?send(?:\\s+(?:him|her|them))?\\s+(.+)", RegexOption.IGNORE_CASE)
+        val waMatch = waRegex.find(text)
+        if (waMatch != null) {
+            val name = waMatch.groupValues[1].trim()
+            val msg = waMatch.groupValues[2].trim()
+            return PhoneAutomations.sendWhatsAppByName(context, name, msg)
+        }
+
+        // 2. Calendar Event Automation
+        // Matches: "set 25 dec as christmas party"
+        val calRegex = Regex("(?:set|add|create)\\s+(\\d{1,2})\\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)(?:\\s+(\\d{4}))?\\s+(?:as|for|to)?\\s*(.+)", RegexOption.IGNORE_CASE)
+        val calMatch = calRegex.find(text)
+        if (calMatch != null) {
+            val day = calMatch.groupValues[1].toIntOrNull() ?: 1
+            val monthStr = calMatch.groupValues[2].lowercase()
+            val month = monthMap[monthStr] ?: 0
+            val year = calMatch.groupValues[3].toIntOrNull() ?: Calendar.getInstance().get(Calendar.YEAR)
+            val title = calMatch.groupValues[4].trim().ifBlank { "Event" }
+            return PhoneAutomations.addCalendarEvent(context, title, day, month, year)
+        }
+
+        // 3. Email / Gmail Automation
+        // Matches: "send an email to example@gmail.com for not getting the parcel"
+        if (low.contains("email") && low.contains("@")) {
+            val emailMatch = Regex("[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}").find(text)
+            if (emailMatch != null) {
+                val toEmail = emailMatch.value
+                val reason = text.substringAfter(toEmail).trim()
+                    .replace(Regex("^(?:for|about|regarding|saying|that|from my this gmail account)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "Inquiry" }
+                val subject = reason.replaceFirstChar { it.uppercaseChar() }.take(60)
+                val body = "Hello,\n\nI am writing regarding: $reason.\nPlease look into this and let me know as soon as possible.\n\nThank you."
+                return PhoneAutomations.composeEmail(context, toEmail, subject, body)
+            }
+        }
+
+        // 4. Notes Automation
+        if (low.startsWith("note ") || low.startsWith("save note ") || low.startsWith("add note ")) {
+            val noteBody = text
+                .replace(Regex("^(?:save note|add note|note)\\s*:?\\s*", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (noteBody.isNotEmpty()) {
+                return PhoneAutomations.createNote(context, noteBody)
+            }
+        }
+
+        // 5. Language override commands
         val wantsEnglishReply = (low.contains("talk to me in english") ||
                 low.contains("reply in english") || low.contains("speak in english") ||
                 low.contains("english me baat") || low.contains("english mein baat"))
@@ -51,10 +116,10 @@ object AgentBrain {
         }
         if (low.contains("auto language") || low.contains("reset language")) {
             LocalAiEngine.setLanguageLock(context, "auto")
-            return "Language mode reset to Auto—I will match whatever language you use."
+            return "Language mode reset to Auto. I will match whatever language you use."
         }
 
-        // 2. Memory management & numbered message recall
+        // 6. Memory management & numbered message recall
         if (low.contains("clear memory") || low.contains("forget history") || low.contains("reset memory")) {
             LocalAiEngine.clearHistory(context)
             return "Memory cleared! All saved chat history has been removed."
@@ -77,7 +142,7 @@ object AgentBrain {
             return LocalAiEngine.getMessageFromEnd(context, 1)
         }
 
-        // 3. Casual greetings & small talk (Indian English / Hinglish friendly)
+        // 7. Casual greetings & small talk
         if (low in listOf("hi", "hello", "hey", "hry", "hru", "how are you", "yo", "sup", "namaste", "kaise ho", "kya haal hai")) {
             return when {
                 low in listOf("hry", "hru", "how are you") -> "I am doing great! Tell me what you want to do on your phone."
@@ -87,7 +152,7 @@ object AgentBrain {
             }
         }
 
-        // 4. Universal Math Solver (exact BigDecimal math)
+        // 8. Universal Math Solver
         val mathExpr = extractMathExpression(low)
         if (mathExpr != null) {
             return try {
@@ -107,13 +172,13 @@ object AgentBrain {
         low: String,
         onStatus: (String) -> Unit
     ): String {
-        // 5. Real-time City Weather (exact degrees °C via Open-Meteo)
+        // 9. Real-time City Weather
         if (low.contains("temperature in") || low.contains("temp in") ||
             low.contains("weather") || low.contains("mausam") || low.contains("mosam")) {
             return WebResearch.getWeather(text)
         }
 
-        // 6. Device Telemetry
+        // 10. Device Telemetry
         val isTelemetry = low.contains("ram") || low.contains("storage") ||
                 low.contains("battery") || low.contains("cpu") || low.contains("phone info") ||
                 low == "temperature" || low == "temperature?" || low == "temp" ||
@@ -122,7 +187,7 @@ object AgentBrain {
             return DeviceTelemetry.getReport(context)
         }
 
-        // 7. Timer
+        // 11. Timer
         if (low.contains("timer")) {
             val mins = Regex("(\\d+)\\s*(min|minute)").find(low)?.groupValues?.get(1)?.toIntOrNull()
             val secs = Regex("(\\d+)\\s*(sec|second)").find(low)?.groupValues?.get(1)?.toIntOrNull()
@@ -134,33 +199,41 @@ object AgentBrain {
             return PhoneActions.setTimer(context, totalSeconds, "PhoneAgent Timer")
         }
 
-        // 8. Latest gallery video to YouTube
+        // 12. Latest gallery video to YouTube
         if (low.contains("youtube") && (low.contains("video") || low.contains("upload") || low.contains("last"))) {
             return PhoneActions.shareLatestVideoToYouTube(context)
         }
 
-        // 9. Open any app by name
+        // 13. Open any app by name
         if (low.startsWith("open ")) {
             val appName = text.substringAfter("open ", "").trim()
             return PhoneActions.openAppByName(context, appName)
         }
 
-        // 10. Read current screen
+        // 14. Read current screen
         if (low.contains("screen") || low.contains("what is on")) {
             return PhoneAgentAccessibilityService.instance?.dumpScreen()
                 ?: "Accessibility Service not enabled yet! Tap 'Access' first."
         }
 
-        // 11. Explicit Web Search (English + Hinglish triggers)
-        if (low.startsWith("search ") || low.startsWith("google ") ||
-            low.contains("latest news") || low.contains("live score") ||
-            low.contains("price of") || low.contains("kaun hai") || low.contains("kab hai")) {
+        // 15. Auto-Browser Search for live/local/date questions
+        val needsLiveSearch = low.startsWith("search ") || low.startsWith("google ") ||
+                low.contains("latest news") || low.contains("live score") ||
+                low.contains("price of") || low.contains("holiday") ||
+                low.contains("chutti") || low.contains("chut ") ||
+                low.contains("school band") || low.contains("tomorrow") ||
+                low.contains("today news") || low.contains("aaj ki") ||
+                low.contains("kal ") || low.contains("kaun hai") || low.contains("kab hai")
+
+        if (needsLiveSearch) {
             val query = text.removePrefix("search ").removePrefix("google ").trim()
-            return WebResearch.search(query, shortAnswerOnly = true)
+            onStatus("Searching the web for: $query ...")
+            val webResults = WebResearch.search(query, shortAnswerOnly = false)
+            return LocalAiEngine.generateReply(context, text, webContext = webResults, onStatus = onStatus)
         }
 
-        // 12. Everything else goes straight to your offline Qwen 2.5 3B AI (with memory + language lock!)
-        return LocalAiEngine.generateReply(context, text, onStatus)
+        // 16. Everything else goes to Qwen 2.5 3B
+        return LocalAiEngine.generateReply(context, text, onStatus = onStatus)
     }
 
     private fun extractMathExpression(input: String): String? {
