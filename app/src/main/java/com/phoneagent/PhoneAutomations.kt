@@ -10,7 +10,6 @@ import java.util.Calendar
 
 object PhoneAutomations {
 
-    // Stores pending WhatsApp choices if multiple people share a name (e.g. 2 Adityas)
     data class ContactChoice(val name: String, val phone: String)
     var pendingContacts: List<ContactChoice> = emptyList()
     var pendingWhatsAppMessage: String = ""
@@ -21,7 +20,7 @@ object PhoneAutomations {
             val begin = Calendar.getInstance().apply {
                 set(year, monthZeroBased, day, 10, 0, 0)
             }.timeInMillis
-            val end = begin + (60 * 60 * 1000) // 1 hour
+            val end = begin + (60 * 60 * 1000)
 
             val intent = Intent(Intent.ACTION_INSERT).apply {
                 data = CalendarContract.Events.CONTENT_URI
@@ -31,7 +30,7 @@ object PhoneAutomations {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            "Opened Calendar to add \"$title\" on $day/${monthZeroBased + 1}/$year."
+            "Opened Calendar for \"$title\" on $day/${monthZeroBased + 1}/$year."
         } catch (e: Exception) {
             "Calendar error: ${e.message}"
         }
@@ -53,10 +52,9 @@ object PhoneAutomations {
         }
     }
 
-    // ----- 3. Notes Automation (opens default note app or shares text) -----
+    // ----- 3. Notes Automation -----
     fun createNote(context: Context, noteText: String): String {
         return try {
-            // Also save a backup copy inside PhoneAgent local prefs
             val prefs = context.getSharedPreferences("phoneagent_notes", Context.MODE_PRIVATE)
             val existing = prefs.getString("notes_list", "") ?: ""
             val updated = if (existing.isBlank()) noteText else "$existing\n---\n$noteText"
@@ -71,17 +69,18 @@ object PhoneAutomations {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
-            "Saved note locally & opened share sheet to save in your Notes app."
+            "Saved note locally & opened your Notes share menu."
         } catch (e: Exception) {
             "Note saved inside PhoneAgent: \"$noteText\""
         }
     }
 
-    // ----- 4. WhatsApp Smart Contact Lookup (handles multiple Adityas!) -----
+    // ----- 4. Real Visible WhatsApp Chat + Pre-filled Message -----
     fun sendWhatsAppByName(context: Context, contactName: String, message: String): String {
-        val matches = findContactsByName(context, contactName)
+        val cleanName = contactName.trim()
+        val matches = findContactsByName(context, cleanName)
         if (matches.isEmpty()) {
-            return "Could not find \"$contactName\" in your contacts (make sure Contacts permission is granted)."
+            return "Could not find \"$cleanName\" in your Contacts. Check that Contacts permission is granted."
         }
 
         if (matches.size == 1) {
@@ -90,21 +89,21 @@ object PhoneAutomations {
             return openWhatsAppChat(context, matches[0].name, matches[0].phone, message)
         }
 
-        // Multiple matches found! Save them and ask the user which one to message.
+        // Multiple matches found: ask the user to choose which one
         pendingContacts = matches.take(6)
         pendingWhatsAppMessage = message
-        val sb = StringBuilder("I found ${pendingContacts.size} contacts matching \"$contactName\":\n")
+        val sb = StringBuilder("Found ${pendingContacts.size} contacts for \"$cleanName\":\n")
         pendingContacts.forEachIndexed { idx, c ->
             sb.appendLine("${idx + 1}. ${c.name} (${c.phone})")
         }
-        sb.append("Reply with the number (e.g. 1 or 2) to open WhatsApp and send \"$message\".")
+        sb.append("Reply with the number (1, 2, etc.) to open WhatsApp and prepare \"$message\".")
         return sb.toString()
     }
 
     fun selectPendingWhatsAppContact(context: Context, choiceIndexOneBased: Int): String {
         val idx = choiceIndexOneBased - 1
         if (idx < 0 || idx >= pendingContacts.size) {
-            return "Invalid choice. Reply with a number between 1 and ${pendingContacts.size}."
+            return "Please reply with a number between 1 and ${pendingContacts.size}."
         }
         val target = pendingContacts[idx]
         val msg = pendingWhatsAppMessage
@@ -116,7 +115,6 @@ object PhoneAutomations {
     private fun openWhatsAppChat(context: Context, name: String, rawPhone: String, message: String): String {
         return try {
             var digits = rawPhone.replace(Regex("[^0-9]"), "")
-            // If Indian 10-digit number without country code, add 91
             if (digits.length == 10) digits = "91$digits"
             val encodedMsg = URLEncoder.encode(message, "UTF-8")
             val uri = Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=$encodedMsg")
@@ -125,9 +123,9 @@ object PhoneAutomations {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            "Opened WhatsApp chat for $name with \"$message\" ready to send!"
+            "Opened WhatsApp chat for $name with \"$message\" typed in. Tap Send to confirm!"
         } catch (e: Exception) {
-            "WhatsApp error: ${e.message}"
+            "WhatsApp open error: ${e.message}"
         }
     }
 

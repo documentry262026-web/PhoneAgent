@@ -37,7 +37,7 @@ object AgentBrain {
         low: String,
         onStatus: (String) -> Unit
     ): String {
-        // 0. Pending multi-contact WhatsApp selection (e.g. user replies "1" or "2")
+        // 0. Pending multi-contact WhatsApp selection
         if (PhoneAutomations.pendingContacts.isNotEmpty() && low.matches(Regex("\\d+"))) {
             val choice = low.toIntOrNull()
             if (choice != null) {
@@ -45,18 +45,37 @@ object AgentBrain {
             }
         }
 
-        // 1. WhatsApp Chat + Message Automation
-        // Matches: "open whatsapp chat for aditya and send him hello"
-        val waRegex = Regex("(?:open\\s+)?whatsapp\\s+(?:chat\\s+)?(?:for|to|with)\\s+([a-zA-Z ]+?)\\s+(?:and\\s+)?send(?:\\s+(?:him|her|them))?\\s+(.+)", RegexOption.IGNORE_CASE)
-        val waMatch = waRegex.find(text)
-        if (waMatch != null) {
-            val name = waMatch.groupValues[1].trim()
-            val msg = waMatch.groupValues[2].trim()
-            return PhoneAutomations.sendWhatsAppByName(context, name, msg)
+        // 1. WhatsApp Automation (checked BEFORE "open " so "open whtaapp and send hi to aditya" works!)
+        // Handles typos: whatsapp, whtaapp, whstapp, whatapp, wtsapp, wa
+        val mentionsWhatsApp = Regex("\\b(whatsapp|whtaapp|whstapp|whatapp|whatsap|wtsapp|wa|व्हाट्सएप|व्हाट्सऐप)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(text)
+        val hasSendWord = Regex("\\b(send|msg|message|bhejo|bhej|likh|लिखो|भेजो|भेज)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(text)
+
+        if (mentionsWhatsApp && hasSendWord) {
+            // Pattern A: "send <msg> to <name> on whatsapp"
+            val pA = Regex("(?:send|msg|message)\\s+(.+?)\\s+(?:to|ko)\\s+([a-zA-Z ]+?)\\s+(?:on|in|pe|par)\\s+(?:whatsapp|whtaapp|whstapp|whatapp|whatsap|wtsapp|wa)", RegexOption.IGNORE_CASE).find(text)
+            if (pA != null) {
+                return PhoneAutomations.sendWhatsAppByName(context, pA.groupValues[2].trim(), pA.groupValues[1].trim())
+            }
+            // Pattern B: "open whatsapp ... send <msg> to <name>"
+            val pB = Regex("(?:send|msg|message)\\s+(.+?)\\s+(?:to|ko)\\s+([a-zA-Z ]+)$", RegexOption.IGNORE_CASE).find(text)
+            if (pB != null) {
+                return PhoneAutomations.sendWhatsAppByName(context, pB.groupValues[2].trim(), pB.groupValues[1].trim())
+            }
+            // Pattern C: "whatsapp chat for <name> and send <msg>"
+            val pC = Regex("(?:for|to|with|ko)\\s+([a-zA-Z ]+?)\\s+(?:and\\s+)?(?:send|msg|message|bhejo|bhej)(?:\\s+(?:him|her|them))?\\s+(.+)", RegexOption.IGNORE_CASE).find(text)
+            if (pC != null) {
+                return PhoneAutomations.sendWhatsAppByName(context, pC.groupValues[1].trim(), pC.groupValues[2].trim())
+            }
+            // Pattern D: Hinglish "<name> ko <msg> bhejo whatsapp par"
+            val pD = Regex("([a-zA-Z ]+?)\\s+ko\\s+(.+?)\\s+(?:bhejo|bhej|send)", RegexOption.IGNORE_CASE).find(text)
+            if (pD != null) {
+                return PhoneAutomations.sendWhatsAppByName(context, pD.groupValues[1].trim(), pD.groupValues[2].trim())
+            }
         }
 
         // 2. Calendar Event Automation
-        // Matches: "set 25 dec as christmas party"
         val calRegex = Regex("(?:set|add|create)\\s+(\\d{1,2})\\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)(?:\\s+(\\d{4}))?\\s+(?:as|for|to)?\\s*(.+)", RegexOption.IGNORE_CASE)
         val calMatch = calRegex.find(text)
         if (calMatch != null) {
@@ -69,8 +88,7 @@ object AgentBrain {
         }
 
         // 3. Email / Gmail Automation
-        // Matches: "send an email to example@gmail.com for not getting the parcel"
-        if (low.contains("email") && low.contains("@")) {
+        if ((low.contains("email") || low.contains("mail")) && low.contains("@")) {
             val emailMatch = Regex("[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}").find(text)
             if (emailMatch != null) {
                 val toEmail = emailMatch.value
@@ -204,8 +222,8 @@ object AgentBrain {
             return PhoneActions.shareLatestVideoToYouTube(context)
         }
 
-        // 13. Open any app by name
-        if (low.startsWith("open ")) {
+        // 13. Open any app by name (ONLY if there's no "and" multi-action!)
+        if (low.startsWith("open ") && !low.contains(" and ")) {
             val appName = text.substringAfter("open ", "").trim()
             return PhoneActions.openAppByName(context, appName)
         }
