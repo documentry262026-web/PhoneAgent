@@ -1,8 +1,11 @@
 package com.phoneagent
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
@@ -12,12 +15,26 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var outputView: TextView
+    private lateinit var chatLog: TextView
+    private lateinit var chatInput: EditText
+    private lateinit var scrollView: ScrollView
     private var selectedModelUri: Uri? = null
+
+    private val requestPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val denied = results.filterValues { !it }.keys
+        if (denied.isEmpty()) {
+            appendChat("System", "All media/storage permissions granted!")
+        } else {
+            appendChat("System", "Some permissions denied: ${denied.joinToString()}")
+        }
+    }
 
     private val pickModelLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -27,103 +44,124 @@ class MainActivity : AppCompatActivity() {
             runCatching {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            outputView.text = "Model selected & saved!\nURI: $uri"
+            getSharedPreferences("phoneagent", MODE_PRIVATE)
+                .edit().putString("model_uri", uri.toString()).apply()
+            appendChat("System", "Model saved!\n$uri")
         } else {
-            outputView.text = "No model file selected."
+            appendChat("System", "No model file selected.")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Restore saved model URI if already picked
+        val saved = getSharedPreferences("phoneagent", MODE_PRIVATE).getString("model_uri", null)
+        if (saved != null) selectedModelUri = Uri.parse(saved)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 60, 40, 40)
+            setPadding(36, 56, 36, 36)
             setBackgroundColor(Color.parseColor("#0D1117"))
         }
 
         val title = TextView(this).apply {
-            text = "PhoneAgent Control Panel"
+            text = "PhoneAgent AI"
             textSize = 22f
             setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 12)
         }
 
-        val input = EditText(this).apply {
-            hint = "App name or search query (e.g. Instagram / Lucknow)"
-            setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE)
-        }
+        // Quick action row
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
-        val btnAccessibility = Button(this).apply {
-            text = "1. Enable Accessibility Service"
+        val btnAcc = Button(this).apply {
+            text = "Accessibility"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
 
-        val btnTelemetry = Button(this).apply {
-            text = "2. Check Phone Telemetry (RAM / Storage / Temp)"
-            setOnClickListener { outputView.text = DeviceTelemetry.getReport(this@MainActivity) }
+        val btnModel = Button(this).apply {
+            text = "Pick Model"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { pickModelLauncher.launch(arrayOf("*/*")) }
         }
 
-        val btnDumpScreen = Button(this).apply {
-            text = "3. Read Current Screen Elements"
-            setOnClickListener {
-                outputView.text = PhoneAgentAccessibilityService.instance?.dumpScreen()
-                    ?: "Accessibility Service not enabled yet!"
-            }
+        val btnPerms = Button(this).apply {
+            text = "Perms"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { askAllRuntimePermissions() }
         }
 
-        val btnSearch = Button(this).apply {
-            text = "4. Free Live Web Search"
+        btnRow.addView(btnAcc)
+        btnRow.addView(btnModel)
+        btnRow.addView(btnPerms)
+
+        // Chat log
+        chatLog = TextView(this).apply {
+            text = "Ready! Try typing:\n• open Instagram\n• check ram and temp\n• weather in Lucknow\n• set a 2 minute timer\n• upload last video to youtube\n"
+            setTextColor(Color.parseColor("#C9D1D9"))
+            textSize = 14f
+            setPadding(16, 24, 16, 24)
+        }
+        scrollView = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(chatLog)
+        }
+
+        // Chat input bar
+        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        chatInput = EditText(this).apply {
+            hint = "Ask PhoneAgent anything..."
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnSend = Button(this).apply {
+            text = "Send"
             setOnClickListener {
-                val q = input.text.toString().ifBlank { "current temperature in Lucknow" }
-                outputView.text = "Searching: $q ..."
-                thread {
-                    val res = WebResearch.search(q)
-                    runOnUiThread { outputView.text = res }
+                val msg = chatInput.text.toString().trim()
+                if (msg.isNotEmpty()) {
+                    chatInput.setText("")
+                    appendChat("You", msg)
+                    thread {
+                        val reply = AgentBrain.processCommand(this@MainActivity, msg)
+                        runOnUiThread { appendChat("Agent", reply) }
+                    }
                 }
             }
         }
+        inputRow.addView(chatInput)
+        inputRow.addView(btnSend)
 
-        val btnOpenApp = Button(this).apply {
-            text = "5. Open App by Name"
-            setOnClickListener {
-                val name = input.text.toString().ifBlank { "YouTube" }
-                outputView.text = PhoneActions.openAppByName(this@MainActivity, name)
-            }
+        root.addView(title)
+        root.addView(btnRow)
+        root.addView(scrollView)
+        root.addView(inputRow)
+        setContentView(root)
+
+        // Auto-ask permissions on first launch
+        askAllRuntimePermissions()
+    }
+
+    private fun askAllRuntimePermissions() {
+        val perms = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+            perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+        } else {
+            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-
-        val btnTimer = Button(this).apply {
-            text = "6. Set 1-Minute Test Timer"
-            setOnClickListener {
-                outputView.text = PhoneActions.setTimer(this@MainActivity, 60, "PhoneAgent Test")
-            }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-
-        val btnYtUpload = Button(this).apply {
-            text = "7. Share Latest Gallery Video to YouTube"
-            setOnClickListener {
-                outputView.text = PhoneActions.shareLatestVideoToYouTube(this@MainActivity)
-            }
+        if (missing.isNotEmpty()) {
+            requestPermissionsLauncher.launch(missing.toTypedArray())
         }
+    }
 
-        val btnPickModel = Button(this).apply {
-            text = "8. Select Local AI Model (.gguf)"
-            setOnClickListener {
-                pickModelLauncher.launch(arrayOf("*/*"))
-            }
-        }
-
-        outputView = TextView(this).apply {
-            text = "Ready. Tap any button above to test."
-            setTextColor(Color.parseColor("#C9D1D9"))
-            textSize = 14f
-            setPadding(0, 32, 0, 0)
-        }
-
-        listOf(title, input, btnAccessibility, btnTelemetry, btnDumpScreen, btnSearch, btnOpenApp, btnTimer, btnYtUpload, btnPickModel, outputView)
-            .forEach { root.addView(it) }
-
-        setContentView(ScrollView(this).apply { addView(root) })
+    private fun appendChat(sender: String, msg: String) {
+        chatLog.append("\n[$sender]: $msg\n")
+        scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 }
