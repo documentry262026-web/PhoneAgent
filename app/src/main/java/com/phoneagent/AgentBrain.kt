@@ -2,6 +2,7 @@ package com.phoneagent
 
 import android.content.Context
 import java.math.BigDecimal
+import java.math.RoundingMode
 
 object AgentBrain {
 
@@ -17,35 +18,29 @@ object AgentBrain {
             }
         }
 
-        // 2. Built-in exact Math Calculator (fixes 26729197373+11873736363 -> Truecaller)
-        val mathMatch = Regex("^\\s*(?:what is|calculate|solve)?\\s*(\\d+(?:\\.\\d+)?)\\s*([+\\-*/x×÷])\\s*(\\d+(?:\\.\\d+)?)\\s*\\??\\s*$")
-            .find(low)
-        if (mathMatch != null) {
+        // 2. Universal Math Solver (supports words + huge numbers + brackets + multi-step)
+        val mathExpr = extractMathExpression(low)
+        if (mathExpr != null) {
             return try {
-                val a = BigDecimal(mathMatch.groupValues[1])
-                val op = mathMatch.groupValues[2]
-                val b = BigDecimal(mathMatch.groupValues[3])
-                val ans = when (op) {
-                    "+" -> a.add(b)
-                    "-" -> a.subtract(b)
-                    "*", "x", "×" -> a.multiply(b)
-                    "/", "÷" -> if (b.compareTo(BigDecimal.ZERO) == 0) return "Cannot divide by zero!" else a.divide(b, 6, java.math.RoundingMode.HALF_UP)
-                    else -> return "Unsupported operator."
-                }
+                val ans = evaluateExpression(mathExpr)
                 "Answer: ${ans.stripTrailingZeros().toPlainString()}"
-            } catch (e: Exception) {
-                "Math error: ${e.message}"
+            } catch (_: Exception) {
+                // Fall through if it wasn't valid math
+                handleNonMath(context, text, low)
             }
         }
 
-        // 3. City / Weather search MUST come BEFORE device telemetry!
-        val isCityTemp = (low.contains("temperature in") || low.contains("temp in") ||
-                low.contains("weather") || low.contains("mausam"))
-        if (isCityTemp) {
-            return WebResearch.search(text)
+        return handleNonMath(context, text, low)
+    }
+
+    private fun handleNonMath(context: Context, text: String, low: String): String {
+        // 3. Real-time City Weather (exact degrees °C via Open-Meteo)
+        if (low.contains("temperature in") || low.contains("temp in") ||
+            low.contains("weather") || low.contains("mausam")) {
+            return WebResearch.getWeather(text)
         }
 
-        // 4. Device Telemetry (only when asking about phone/battery/ram/storage/cpu)
+        // 4. Device Telemetry
         val isTelemetry = low.contains("ram") || low.contains("storage") ||
                 low.contains("battery") || low.contains("cpu") || low.contains("phone info") ||
                 low == "temperature" || low == "temperature?" || low == "temp" ||
@@ -83,14 +78,119 @@ object AgentBrain {
                 ?: "Accessibility Service not enabled yet! Tap 'Access' first."
         }
 
-        // 9. Live Web Search for general questions
+        // 9. Creative writing / freeform prompts (like "write a paragraph about bird")
+        if (low.startsWith("write ") || low.startsWith("explain ") || low.startsWith("tell me a ")) {
+            val savedModel = context.getSharedPreferences("phoneagent", Context.MODE_PRIVATE)
+                .getString("model_uri", null)
+            return if (savedModel != null) {
+                "Your Qwen 2.5 3B model is saved, and we are wiring the native llama.cpp C++ engine next so prompts like \"$text\" are generated directly on your phone!"
+            } else {
+                "Tap 'Model' first to select your downloaded qwen2.5-3b-instruct-q4_k_m.gguf file so I can write offline responses!"
+            }
+        }
+
+        // 10. Short highlighted Web Search for factual questions
         if (low.startsWith("search ") || low.startsWith("who is") || low.startsWith("what is") ||
             low.startsWith("when is") || low.startsWith("where is") ||
             low.contains("news") || low.contains("score") || low.contains("price")) {
             val query = text.removePrefix("search ").trim()
-            return WebResearch.search(query)
+            return WebResearch.search(query, shortAnswerOnly = true)
         }
 
-        return "Got it: \"$text\"\n\nI can help with:\n• Apps: \"open instagram\"\n• Math: \"26729197373+11873736363\"\n• Weather: \"temperature in Lucknow\"\n• Phone stats: \"check ram / battery / temp\"\n• Timers: \"set a 5 minute timer\"\n• Web: \"search latest news\""
+        return "Got it: \"$text\"\n\nI can help with:\n• Apps: \"open yt\" / \"open instagram\"\n• Math: \"okay what is 377+277\" or \"25*14+10\"\n• Weather: \"temperature in Lucknow\"\n• Phone stats: \"check ram / battery / temp\"\n• Timers: \"set a 5 minute timer\"\n• Web: \"search latest news\""
+    }
+
+    private fun extractMathExpression(input: String): String? {
+        var s = input
+            .replace("multiply by", "*")
+            .replace("multiplied by", "*")
+            .replace("multiply", "*")
+            .replace("times", "*")
+            .replace("divide by", "/")
+            .replace("divided by", "/")
+            .replace("divide", "/")
+            .replace("plus", "+")
+            .replace("minus", "-")
+            .replace("add", "+")
+            .replace("subtract", "-")
+            .replace("×", "*")
+            .replace("÷", "/")
+            .replace("x", "*")
+
+        // Remove filler words before/after numbers
+        s = s.replace(Regex("[a-zA-Z?,]"), " ").trim().replace(Regex("\\s+"), "")
+
+        // Must contain at least one digit and one operator
+        if (s.matches(Regex("[0-9.+\\-*/()]+")) && s.any { it.isDigit() } && s.any { it in "+-*/" }) {
+            return s
+        }
+        return null
+    }
+
+    private fun evaluateExpression(expr: String): BigDecimal {
+        return object {
+            var pos = -1
+            var ch = 0
+
+            fun nextChar() {
+                ch = if (++pos < expr.length) expr[pos].code else -1
+            }
+
+            fun eat(charToEat: Int): Boolean {
+                while (ch == ' '.code) nextChar()
+                if (ch == charToEat) {
+                    nextChar()
+                    return true
+                }
+                return false
+            }
+
+            fun parse(): BigDecimal {
+                nextChar()
+                val x = parseExpression()
+                if (pos < expr.length) throw RuntimeException("Unexpected: ${ch.toChar()}")
+                return x
+            }
+
+            fun parseExpression(): BigDecimal {
+                var x = parseTerm()
+                while (true) {
+                    x = when {
+                        eat('+'.code) -> x.add(parseTerm())
+                        eat('-'.code) -> x.subtract(parseTerm())
+                        else -> return x
+                    }
+                }
+            }
+
+            fun parseTerm(): BigDecimal {
+                var x = parseFactor()
+                while (true) {
+                    x = when {
+                        eat('*'.code) -> x.multiply(parseFactor())
+                        eat('/'.code) -> x.divide(parseFactor(), 8, RoundingMode.HALF_UP)
+                        else -> return x
+                    }
+                }
+            }
+
+            fun parseFactor(): BigDecimal {
+                if (eat('+'.code)) return parseFactor()
+                if (eat('-'.code)) return parseFactor().negate()
+
+                val startPos = pos
+                val x: BigDecimal
+                if (eat('('.code)) {
+                    x = parseExpression()
+                    eat(')'.code)
+                } else if (ch in '0'.code..'9'.code || ch == '.'.code) {
+                    while (ch in '0'.code..'9'.code || ch == '.'.code) nextChar()
+                    x = BigDecimal(expr.substring(startPos, pos))
+                } else {
+                    throw RuntimeException("Unexpected: ${ch.toChar()}")
+                }
+                return x
+            }
+        }.parse()
     }
 }
